@@ -139,9 +139,9 @@ struct SwipeView: View {
                                 } label: {
                                     Label("Xem thùng rác (\(lib.pending.count))", systemImage: "trash")
                                 }
-                                .buttonStyle(.borderedProminent).tint(.red)
+                                .glassButton(prominent: true).tint(.red)
                             }
-                            Button("Tải đợt tiếp theo") { rebuild() }
+                            Button("Tải đợt tiếp theo") { rebuild() }.glassButton()
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -189,7 +189,7 @@ struct SwipeView: View {
             .font(.system(size: 34, weight: .heavy, design: .rounded))
             .foregroundColor(color)
             .padding(.horizontal, 12).padding(.vertical, 4)
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(color, lineWidth: 4))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(color, lineWidth: 4))
             .rotationEffect(.degrees(text == "GIỮ" ? -15 : 15))
             .padding(24)
     }
@@ -200,8 +200,8 @@ struct SwipeView: View {
                 .font(.system(size: size * 0.4, weight: .bold))
                 .foregroundColor(color)
                 .frame(width: size, height: size)
-                .background(Circle().fill(Color(.secondarySystemBackground)))
-                .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+                .glassBackground(Circle())
+                .contentShape(Circle())
         }
     }
 }
@@ -233,7 +233,7 @@ struct SwipeCard: View {
                 .foregroundColor(.white)
                 .padding(16)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.big, style: .continuous))
             .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
         }
         .task(id: item.id) {
@@ -269,9 +269,10 @@ struct TrashView: View {
                         selected.removeAll()
                     } label: {
                         Label("Khôi phục \(selected.count) mục", systemImage: "arrow.uturn.backward")
-                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity).padding(.vertical, 4)
                     }
-                    .buttonStyle(.bordered)
+                    .glassButton()
+                    .controlSize(.large)
                     .padding(.horizontal)
                 }
                 DeleteBar(count: list.count, bytes: total) {
@@ -279,7 +280,6 @@ struct TrashView: View {
                 }
             }
             .padding(.top, 8)
-            .background(.bar)
         }
     }
 }
