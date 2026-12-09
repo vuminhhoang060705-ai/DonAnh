@@ -1,0 +1,193 @@
+import SwiftUI
+import Photos
+
+func fmtSize(_ b: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: b, countStyle: .file)
+}
+
+func fmtDuration(_ d: Double) -> String {
+    let s = Int(d.rounded())
+    if s >= 3600 { return String(format: "%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60) }
+    return String(format: "%d:%02d", s / 60, s % 60)
+}
+
+func fmtDate(_ d: Date?) -> String {
+    guard let d else { return "" }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "vi_VN")
+    f.dateFormat = "dd/MM/yyyy"
+    return f.string(from: d)
+}
+
+struct MediaItem: Identifiable, Hashable {
+    let asset: PHAsset
+    let size: Int64
+
+    var id: String { asset.localIdentifier }
+    var isVideo: Bool { asset.mediaType == .video }
+    var isScreenshot: Bool { asset.mediaSubtypes.contains(.photoScreenshot) }
+    var isLive: Bool { asset.mediaSubtypes.contains(.photoLive) }
+    var pixels: Int { asset.pixelWidth * asset.pixelHeight }
+
+    var kindLabel: String {
+        if isVideo { return "Video" }
+        if isScreenshot { return "Chụp màn hình" }
+        if isLive { return "Live Photo" }
+        return "Ảnh"
+    }
+
+    var detail: String {
+        var parts: [String] = [kindLabel]
+        if isVideo { parts.append(fmtDuration(asset.duration)) }
+        parts.append("\(asset.pixelWidth)×\(asset.pixelHeight)")
+        let d = fmtDate(asset.creationDate)
+        if !d.isEmpty { parts.append(d) }
+        return parts.joined(separator: " · ")
+    }
+
+    static func == (a: MediaItem, b: MediaItem) -> Bool { a.id == b.id && a.size == b.size }
+    func hash(into h: inout Hasher) { h.combine(id) }
+}
+
+func loadImage(_ asset: PHAsset, side: CGFloat, network: Bool = true) async -> UIImage? {
+    await withCheckedContinuation { (c: CheckedContinuation<UIImage?, Never>) in
+        let o = PHImageRequestOptions()
+        o.deliveryMode = .highQualityFormat
+        o.resizeMode = .fast
+        o.isNetworkAccessAllowed = network
+        PHImageManager.default().requestImage(for: asset,
+                                              targetSize: CGSize(width: side, height: side),
+                                              contentMode: .aspectFill,
+                                              options: o) { img, _ in
+            c.resume(returning: img)
+        }
+    }
+}
+
+struct Thumb: View {
+    let asset: PHAsset
+    var side: CGFloat = 60
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Rectangle().fill(Color.gray.opacity(0.2))
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(width: side, height: side)
+            }
+            if asset.mediaType == .video {
+                Text(fmtDuration(asset.duration))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 4).padding(.vertical, 2)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .padding(3)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .task(id: asset.localIdentifier) {
+            image = await loadImage(asset, side: side * UIScreen.main.scale, network: false)
+        }
+    }
+}
+
+/// Ô ảnh có thể chọn, dùng trong lưới và nhóm ảnh.
+struct SelectableThumb: View {
+    let item: MediaItem
+    var side: CGFloat
+    var selected: Bool
+    var badge: String? = nil
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: .topTrailing) {
+                Thumb(asset: item.asset, side: side)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(selected ? Color.red : Color.clear, lineWidth: 3)
+                    )
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20))
+                    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.9), selected ? Color.red : Color.black.opacity(0.3))
+                    .padding(4)
+            }
+            .overlay(alignment: .bottom) {
+                VStack(spacing: 2) {
+                    if let badge {
+                        Text(badge).font(.system(size: 9, weight: .bold)).foregroundColor(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Color.green, in: Capsule())
+                    }
+                    Text(fmtSize(item.size)).font(.system(size: 10, weight: .semibold)).foregroundColor(.white)
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Color.black.opacity(0.55), in: Capsule())
+                }
+                .padding(.bottom, 4)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct AccessView: View {
+    @EnvironmentObject var lib: PhotoLibrary
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 64)).foregroundStyle(.tint)
+            Text("Cho phép truy cập Ảnh").font(.title2.bold())
+            Text("Dọn Ảnh cần quyền truy cập toàn bộ thư viện để quét dung lượng, tìm ảnh trùng và nén ảnh/video. Mọi thứ được xử lý ngay trên máy, không tải lên đâu cả.")
+                .multilineTextAlignment(.center).foregroundColor(.secondary)
+                .padding(.horizontal, 30)
+            if lib.status == .notDetermined {
+                Button("Cho phép") { Task { await lib.requestAccess() } }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+            } else {
+                Text("Bạn đã từ chối quyền truy cập. Vào Cài đặt › Dọn Ảnh › Ảnh và chọn \"Truy cập đầy đủ\".")
+                    .font(.footnote).multilineTextAlignment(.center).foregroundColor(.secondary)
+                    .padding(.horizontal, 30)
+                Button("Mở Cài đặt") {
+                    if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+            }
+        }
+        .padding()
+    }
+}
+
+/// Thanh nút xoá ở dưới màn hình.
+struct DeleteBar: View {
+    let count: Int
+    let bytes: Int64
+    var action: () -> Void
+
+    var body: some View {
+        Button(role: .destructive, action: action) {
+            HStack {
+                Image(systemName: "trash")
+                Text(count == 0 ? "Chưa chọn mục nào" : "Xoá \(count) mục · giải phóng \(fmtSize(bytes))")
+                    .fontWeight(.semibold)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.red)
+        .disabled(count == 0)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+}
+
+struct DeletedNote: View {
+    var body: some View {
+        Text("Mục đã xoá được chuyển vào album \"Đã xoá gần đây\" trong app Ảnh. Muốn giải phóng dung lượng ngay, hãy vào đó và xoá vĩnh viễn.")
+            .font(.footnote).foregroundColor(.secondary)
+    }
+}
