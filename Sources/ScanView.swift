@@ -125,9 +125,10 @@ struct ScanView: View {
                             lib.tab = 2
                         } label: {
                             Label("Nén \(sel.count)", systemImage: "arrow.down.right.and.arrow.up.left")
-                                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                                .frame(maxWidth: .infinity).padding(.vertical, 4)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .glassButton(prominent: true)
+                        .controlSize(.large)
                         .disabled(sel.isEmpty)
 
                         Button(role: .destructive) {
@@ -136,13 +137,12 @@ struct ScanView: View {
                             }
                         } label: {
                             Label("Xoá · \(fmtSize(sel.reduce(0) { $0 + $1.size }))", systemImage: "trash")
-                                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                                .frame(maxWidth: .infinity).padding(.vertical, 4)
                         }
-                        .buttonStyle(.borderedProminent).tint(.red)
+                        .glassButton(prominent: true).controlSize(.large).tint(.red)
                         .disabled(sel.isEmpty)
                     }
                     .padding(.horizontal).padding(.vertical, 8)
-                    .background(.bar)
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(lib) }
@@ -153,7 +153,7 @@ struct ScanView: View {
                         Text("Đang quét thư viện… \(Int(lib.progress * 100))%").foregroundColor(.secondary)
                     }
                     .padding(30)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .glassBackground(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                     .padding(40)
                 }
             }
@@ -268,6 +268,7 @@ struct MediaDetailView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 360)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                 .listRowInsets(EdgeInsets())
             }
             Section("Thông tin") {
