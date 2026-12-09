@@ -4,7 +4,10 @@ import Photos
 struct Feature: Codable {
     var h: UInt64      // dHash 64 bit
     var s: Double      // độ nét (phương sai Laplacian)
+    var b: Double? = nil  // độ sáng trung bình 0...255
 }
+
+enum CompressMode { case compress, live }
 
 enum DiskCache {
     static func url(_ name: String) -> URL {
@@ -35,6 +38,23 @@ final class PhotoLibrary: ObservableObject {
     @Published var duplicateGroups: [[MediaItem]] = []
     @Published var similarGroups: [[MediaItem]] = []
     @Published var sharpness: [String: Double] = [:]
+    @Published var brightness: [String: Double] = [:]
+
+    /// Thùng rác trong app (chờ xoá thật)
+    @Published var pending: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "pending") ?? []) {
+        didSet { UserDefaults.standard.set(Array(pending), forKey: "pending") }
+    }
+    /// Ảnh đã chọn "Giữ" khi lướt dọn
+    @Published var kept: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "kept") ?? []) {
+        didSet { UserDefaults.standard.set(Array(kept), forKey: "kept") }
+    }
+    /// Tổng dung lượng đã dọn được
+    @Published var savedBytes: Int64 = Int64(UserDefaults.standard.integer(forKey: "savedBytes")) {
+        didSet { UserDefaults.standard.set(Int(savedBytes), forKey: "savedBytes") }
+    }
+    @Published var compressMode: CompressMode = .compress
+
+    var pendingItems: [MediaItem] { items.filter { pending.contains($0.id) } }
 
     @Published var tab = 0
     @Published var compressQueue: [MediaItem] = []
@@ -88,6 +108,13 @@ final class PhotoLibrary: ObservableObject {
             return out
         }.value
         items = result
+        if !result.isEmpty && status == .authorized {
+            let ids = Set(result.map(\.id))
+            let p = pending.intersection(ids)
+            if p.count != pending.count { pending = p }
+            let k = kept.intersection(ids)
+            if k.count != kept.count { kept = k }
+        }
         scanning = false
         scannedOnce = true
         progress = 1
@@ -114,7 +141,7 @@ final class PhotoLibrary: ObservableObject {
             let n = photos.count
             for (i, it) in photos.enumerated() {
                 let key = it.id + "|" + String(Int(it.asset.modificationDate?.timeIntervalSince1970 ?? 0))
-                if let f = cache[key] {
+                if let f = cache[key], f.b != nil {
                     out[key] = f
                 } else {
                     autoreleasepool {
@@ -133,15 +160,18 @@ final class PhotoLibrary: ObservableObject {
             return out
         }.value
         var hashes: [String: Double] = [:]
+        var bright: [String: Double] = [:]
         featureByID = [:]
         for it in photos {
             let key = it.id + "|" + String(Int(it.asset.modificationDate?.timeIntervalSince1970 ?? 0))
             if let f = feats[key] {
                 featureByID[it.id] = f
                 hashes[it.id] = f.s
+                bright[it.id] = f.b ?? 128
             }
         }
         sharpness = hashes
+        brightness = bright
         await regroup()
         analyzing = false
         analyzed = true
@@ -163,7 +193,7 @@ final class PhotoLibrary: ObservableObject {
     // MARK: Xoá
 
     @discardableResult
-    func delete(_ del: [MediaItem]) async -> Bool {
+    func delete(_ del: [MediaItem], countSaved: Bool = true) async -> Bool {
         guard !del.isEmpty else { return false }
         let assets = del.map { $0.asset }
         do {
@@ -174,11 +204,18 @@ final class PhotoLibrary: ObservableObject {
             return false
         }
         let ids = Set(del.map(\.id))
+        if countSaved { savedBytes += del.reduce(0) { $0 + $1.size } }
+        pending.subtract(ids)
+        kept.subtract(ids)
         items.removeAll { ids.contains($0.id) }
         compressQueue.removeAll { ids.contains($0.id) }
         duplicateGroups = duplicateGroups.map { $0.filter { !ids.contains($0.id) } }.filter { $0.count > 1 }
         similarGroups = similarGroups.map { $0.filter { !ids.contains($0.id) } }.filter { $0.count > 1 }
-        for id in ids { sharpness.removeValue(forKey: id); featureByID.removeValue(forKey: id) }
+        for id in ids {
+            sharpness.removeValue(forKey: id)
+            brightness.removeValue(forKey: id)
+            featureByID.removeValue(forKey: id)
+        }
         return true
     }
 
@@ -220,7 +257,10 @@ enum Analyzer {
         let scale = 192.0 / Double(longest)
         let w = max(16, Int(Double(cg.width) * scale))
         let h = max(16, Int(Double(cg.height) * scale))
-        guard let g = gray(cg, w, h) else { return Feature(h: hash, s: 1000) }
+        guard let g = gray(cg, w, h) else { return Feature(h: hash, s: 1000, b: 128) }
+        var total = 0.0
+        for v in g { total += Double(v) }
+        let bright = total / Double(max(g.count, 1))
         var sum = 0.0, sum2 = 0.0, n = 0.0
         for y in 1..<(h - 1) {
             for x in 1..<(w - 1) {
@@ -231,7 +271,7 @@ enum Analyzer {
         }
         let mean = sum / max(n, 1)
         let variance = sum2 / max(n, 1) - mean * mean
-        return Feature(h: hash, s: variance)
+        return Feature(h: hash, s: variance, b: bright)
     }
 
     /// Trả về (nhóm trùng lặp, nhóm giống nhau). Ảnh tốt nhất đứng đầu mỗi nhóm.
