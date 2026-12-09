@@ -98,7 +98,7 @@ struct LockView: View {
                 } label: {
                     Label("Mở khoá", systemImage: "faceid").padding(.horizontal, 10)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .glassButton(prominent: true).controlSize(.large)
             }
         }
         .task {
