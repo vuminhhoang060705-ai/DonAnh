@@ -15,9 +15,12 @@ struct DonAnhApp: App {
 
 struct RootView: View {
     @EnvironmentObject var lib: PhotoLibrary
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("lockEnabled") private var lockEnabled = false
+    @State private var unlocked = false
 
     var body: some View {
-        Group {
+        ZStack {
             if lib.hasAccess {
                 TabView(selection: $lib.tab) {
                     ScanView()
@@ -26,6 +29,9 @@ struct RootView: View {
                     FilterView()
                         .tabItem { Label("Lọc ảnh", systemImage: "sparkles") }
                         .tag(1)
+                    SwipeView()
+                        .tabItem { Label("Lướt dọn", systemImage: "hand.draw.fill") }
+                        .tag(3)
                     CompressView()
                         .tabItem { Label("Nén", systemImage: "arrow.down.right.and.arrow.up.left") }
                         .tag(2)
@@ -34,6 +40,14 @@ struct RootView: View {
             } else {
                 AccessView()
             }
+            if lockEnabled && !unlocked {
+                LockView { withAnimation { unlocked = true } }
+                    .transition(.opacity)
+                    .zIndex(1)
+            }
+        }
+        .onChange(of: phase) { p in
+            if p == .background { unlocked = false }
         }
     }
 }
