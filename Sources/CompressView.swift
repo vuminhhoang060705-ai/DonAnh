@@ -96,6 +96,55 @@ enum Compressor {
         return s.status == .completed ? url : nil
     }
 
+    /// Lấy ảnh tĩnh gốc của Live Photo (không nén lại, giữ nguyên chất lượng).
+    static func extractStill(_ asset: PHAsset) async -> URL? {
+        let res = PHAssetResource.assetResources(for: asset)
+        guard let r = res.first(where: { $0.type == .fullSizePhoto }) ?? res.first(where: { $0.type == .photo }) else { return nil }
+        var ext = (r.originalFilename as NSString).pathExtension.lowercased()
+        if ext.isEmpty { ext = "heic" }
+        let url = tempURL(ext)
+        let o = PHAssetResourceRequestOptions()
+        o.isNetworkAccessAllowed = true
+        let ok: Bool = await withCheckedContinuation { c in
+            PHAssetResourceManager.default().writeData(for: r, toFile: url, options: o) { err in
+                c.resume(returning: err == nil)
+            }
+        }
+        return ok ? url : nil
+    }
+
+    static func pairedVideoSize(_ asset: PHAsset) -> Int64 {
+        var size: Int64 = 0
+        for r in PHAssetResource.assetResources(for: asset) where r.type == .pairedVideo || r.type == .fullSizePairedVideo || r.type == .adjustmentBasePairedVideo {
+            if let v = r.value(forKey: "fileSize") as? CLong { size += Int64(v) }
+        }
+        return size
+    }
+
+    /// Ước tính dung lượng sau khi nén (để báo trước cho người dùng).
+    static func estimate(_ it: MediaItem, quality: Double, maxSide: Int, heic: Bool, preset: String) -> Int64 {
+        if it.isVideo {
+            let mbps: Double
+            switch VideoPreset(rawValue: preset) ?? .hevc1080 {
+            case .hevc1080: mbps = 8
+            case .p1080: mbps = 14
+            case .p720: mbps = 6
+            case .p540: mbps = 3.5
+            case .medium: mbps = 1.2
+            }
+            let est = Int64(mbps * 1_000_000 / 8 * max(it.asset.duration, 1))
+            return Double(est) < Double(it.size) * 0.95 ? est : it.size
+        }
+        let w = Double(it.asset.pixelWidth), h = Double(it.asset.pixelHeight)
+        let longest = max(w, h, 1)
+        let target = maxSide > 0 ? min(Double(maxSide), longest) : longest
+        let scale = target / longest
+        let px = w * h * scale * scale
+        let bpp = (0.4 + 3.2 * quality * quality) * (heic ? 0.55 : 1)
+        let est = Int64(px * bpp / 8)
+        return Double(est) < Double(it.size) * 0.95 ? est : it.size
+    }
+
     static func save(_ url: URL, isVideo: Bool, like original: PHAsset) async throws {
         try await PHPhotoLibrary.shared().performChanges {
             let req = PHAssetCreationRequest.forAsset()
@@ -151,7 +200,7 @@ final class CompressModel: ObservableObject {
     @Published var results: [CompressResult] = []
     @Published var message: String?
 
-    func run(_ items: [MediaItem], quality: Double, maxSide: Int, heic: Bool, preset: String,
+    func run(_ items: [MediaItem], mode: CompressMode, quality: Double, maxSide: Int, heic: Bool, preset: String,
              deleteOriginals: Bool, lib: PhotoLibrary) async {
         guard !running, !items.isEmpty else { return }
         running = true
@@ -166,7 +215,9 @@ final class CompressModel: ObservableObject {
             itemProgress = 0
             let before = it.size > 0 ? it.size : PhotoLibrary.sizeOf(it.asset)
             var out: URL?
-            if it.isVideo {
+            if mode == .live {
+                out = await Compressor.extractStill(it.asset)
+            } else if it.isVideo {
                 if let av = await Compressor.avAsset(it.asset) {
                     out = await Compressor.compressVideo(av, preset: preset) { p in
                         Task { @MainActor in self.itemProgress = p }
@@ -188,7 +239,7 @@ final class CompressModel: ObservableObject {
                 continue
             }
             do {
-                try await Compressor.save(url, isVideo: it.isVideo, like: it.asset)
+                try await Compressor.save(url, isVideo: mode == .compress && it.isVideo, like: it.asset)
                 results.append(CompressResult(id: it.id, asset: it.asset, before: before, after: after, state: .saved))
                 toDelete.append(it)
             } catch {
@@ -203,9 +254,10 @@ final class CompressModel: ObservableObject {
         if saved.isEmpty {
             message = "Không có mục nào nhỏ hơn sau khi nén, bản gốc được giữ nguyên."
         } else if deleteOriginals {
-            let ok = await lib.delete(toDelete)
+            let ok = await lib.delete(toDelete, countSaved: false)
+            if ok { lib.savedBytes += gain }
             message = ok
-                ? "Đã nén \(saved.count) mục và xoá bản gốc, tiết kiệm \(fmtSize(gain))."
+                ? "Đã \(mode == .live ? "chuyển" : "nén") \(saved.count) mục và xoá bản gốc, tiết kiệm \(fmtSize(gain))."
                 : "Đã lưu \(saved.count) bản nén (tiết kiệm \(fmtSize(gain)) nếu xoá bản gốc). Bản gốc chưa bị xoá."
         } else {
             message = "Đã lưu \(saved.count) bản nén vào thư viện. Xoá bản gốc sẽ tiết kiệm \(fmtSize(gain))."
@@ -227,11 +279,38 @@ struct CompressView: View {
     @AppStorage("preset") private var preset = VideoPreset.hevc1080.rawValue
     @AppStorage("deleteOriginals") private var deleteOriginals = true
 
-    var queue: [MediaItem] { lib.compressQueue }
+    var queue: [MediaItem] {
+        lib.compressMode == .live ? lib.compressQueue.filter { $0.isLive } : lib.compressQueue
+    }
+
+    var estimate: (before: Int64, after: Int64) {
+        var b: Int64 = 0, a: Int64 = 0
+        for it in queue {
+            b += it.size
+            if lib.compressMode == .live {
+                a += max(0, it.size - Compressor.pairedVideoSize(it.asset))
+            } else {
+                a += Compressor.estimate(it, quality: quality, maxSide: maxSide, heic: heic, preset: preset)
+            }
+        }
+        return (b, a)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("Chế độ", selection: $lib.compressMode) {
+                        Text("Nén ảnh & video").tag(CompressMode.compress)
+                        Text("Live → ảnh tĩnh").tag(CompressMode.live)
+                    }
+                    .pickerStyle(.segmented)
+                } footer: {
+                    if lib.compressMode == .live {
+                        Text("Bỏ phần video 3 giây đi kèm Live Photo, giữ nguyên ảnh gốc 100% chất lượng. Mỗi ảnh thường nhẹ đi khoảng một nửa.")
+                    }
+                }
+
                 Section {
                     let photos = queue.filter { !$0.isVideo }.count
                     let videos = queue.count - photos
@@ -263,20 +342,29 @@ struct CompressView: View {
                     PhotosPicker(selection: $picks, matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
                         Label("Chọn ảnh/video từ thư viện", systemImage: "photo.on.rectangle")
                     }
-                    Button {
-                        lib.compressQueue = Array(lib.items.filter { !$0.isVideo }.sorted { $0.size > $1.size }.prefix(30))
-                    } label: {
-                        Label("Lấy 30 ảnh nặng nhất", systemImage: "photo")
-                    }
-                    Button {
-                        lib.compressQueue = Array(lib.items.filter { $0.isVideo }.sorted { $0.size > $1.size }.prefix(10))
-                    } label: {
-                        Label("Lấy 10 video nặng nhất", systemImage: "video")
+                    if lib.compressMode == .live {
+                        Button {
+                            lib.compressQueue = lib.items.filter { $0.isLive }.sorted { $0.size > $1.size }
+                        } label: {
+                            Label("Lấy tất cả Live Photo", systemImage: "livephoto")
+                        }
+                    } else {
+                        Button {
+                            lib.compressQueue = Array(lib.items.filter { !$0.isVideo }.sorted { $0.size > $1.size }.prefix(30))
+                        } label: {
+                            Label("Lấy 30 ảnh nặng nhất", systemImage: "photo")
+                        }
+                        Button {
+                            lib.compressQueue = Array(lib.items.filter { $0.isVideo }.sorted { $0.size > $1.size }.prefix(10))
+                        } label: {
+                            Label("Lấy 10 video nặng nhất", systemImage: "video")
+                        }
                     }
                 } header: {
                     Text("Cần nén")
                 }
 
+                if lib.compressMode == .compress {
                 Section {
                     VStack(alignment: .leading) {
                         HStack { Text("Chất lượng"); Spacer(); Text("\(Int(quality * 100))%").foregroundColor(.secondary) }
@@ -304,6 +392,25 @@ struct CompressView: View {
                 } footer: {
                     Text("Video 4K hoặc 1080p 60fps thường giảm được 50–80% khi nén về 1080p HEVC.")
                 }
+                }
+
+                if !queue.isEmpty {
+                    let e = estimate
+                    Section {
+                        HStack {
+                            Text("Dự kiến")
+                            Spacer()
+                            Text("\(fmtSize(e.before)) → ~\(fmtSize(e.after))").fontWeight(.semibold)
+                        }
+                        HStack {
+                            Text("Tiết kiệm khoảng")
+                            Spacer()
+                            Text(fmtSize(e.before - e.after)).fontWeight(.bold).foregroundColor(.green)
+                        }
+                    } footer: {
+                        Text(lib.compressMode == .live ? "Tính theo dung lượng phần video của từng Live Photo." : "Con số ước tính, kết quả thật tuỳ từng ảnh/video. Đổi chất lượng ở trên để xem thay đổi.")
+                    }
+                }
 
                 Section {
                     Toggle("Xoá bản gốc sau khi nén", isOn: $deleteOriginals)
@@ -314,7 +421,7 @@ struct CompressView: View {
                 Section {
                     if model.running {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Đang nén \(model.current)/\(model.total)…").font(.subheadline)
+                            Text("Đang xử lý \(model.current)/\(model.total)…").font(.subheadline)
                             ProgressView(value: (Double(model.current - 1) + model.itemProgress) / Double(max(model.total, 1)))
                             Text("Giữ app mở trong lúc nén.").font(.caption).foregroundColor(.secondary)
                         }
@@ -322,11 +429,11 @@ struct CompressView: View {
                         Button {
                             let items = queue
                             Task {
-                                await model.run(items, quality: quality, maxSide: maxSide, heic: heic, preset: preset,
+                                await model.run(items, mode: lib.compressMode, quality: quality, maxSide: maxSide, heic: heic, preset: preset,
                                                 deleteOriginals: deleteOriginals, lib: lib)
                             }
                         } label: {
-                            Label("Bắt đầu nén", systemImage: "bolt.fill").font(.headline).frame(maxWidth: .infinity)
+                            Label(lib.compressMode == .live ? "Chuyển thành ảnh tĩnh" : "Bắt đầu nén", systemImage: "bolt.fill").font(.headline).frame(maxWidth: .infinity)
                         }
                         .disabled(queue.isEmpty)
                     }
