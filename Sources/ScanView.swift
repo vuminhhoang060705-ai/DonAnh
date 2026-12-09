@@ -29,6 +29,7 @@ struct ScanView: View {
     @State private var selection = Set<String>()
     @State private var editMode: EditMode = .inactive
     @State private var limit = 200
+    @State private var showSettings = false
 
     var filtered: [MediaItem] {
         let list = lib.items.filter { kind.match($0) }
@@ -99,6 +100,11 @@ struct ScanView: View {
                         }
                     }
                 }
+                if !editMode.isEditing {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    }
+                }
                 if editMode.isEditing {
                     ToolbarItem(placement: .navigationBarLeading) {
                         Button(selection.count == min(list.count, limit) && !list.isEmpty ? "Bỏ chọn" : "Chọn hết") {
@@ -113,6 +119,7 @@ struct ScanView: View {
                     let sel = selectedItems
                     HStack(spacing: 10) {
                         Button {
+                            lib.compressMode = .compress
                             lib.compressQueue = sel
                             selection.removeAll(); editMode = .inactive
                             lib.tab = 2
@@ -138,6 +145,7 @@ struct ScanView: View {
                     .background(.bar)
                 }
             }
+            .sheet(isPresented: $showSettings) { SettingsView().environmentObject(lib) }
             .overlay {
                 if lib.scanning && lib.items.isEmpty {
                     VStack(spacing: 12) {
@@ -200,6 +208,10 @@ struct SummaryCard: View {
                     Text(fmtSize(parts[i].2.bytes)).fontWeight(.semibold)
                 }
                 .font(.subheadline)
+            }
+            if lib.savedBytes > 0 {
+                Label("Đã dọn được \(fmtSize(lib.savedBytes)) nhờ Dọn Ảnh", systemImage: "leaf.fill")
+                    .font(.footnote.weight(.semibold)).foregroundColor(.green)
             }
             if let free = freeSpace() {
                 Text("Bộ nhớ máy còn trống: \(fmtSize(free))").font(.footnote).foregroundColor(.secondary)
@@ -269,6 +281,7 @@ struct MediaDetailView: View {
             }
             Section {
                 Button {
+                    lib.compressMode = .compress
                     lib.compressQueue = [item]
                     lib.tab = 2
                     dismiss()
