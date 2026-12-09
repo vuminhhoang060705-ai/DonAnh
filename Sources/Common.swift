@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import LocalAuthentication
 
 func fmtSize(_ b: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: b, countStyle: .file)
@@ -187,7 +188,21 @@ struct DeleteBar: View {
 
 struct DeletedNote: View {
     var body: some View {
-        Text("Mục đã xoá được chuyển vào album \"Đã xoá gần đây\" trong app Ảnh. Muốn giải phóng dung lượng ngay, hãy vào đó và xoá vĩnh viễn.")
-            .font(.footnote).foregroundColor(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Mục đã xoá được chuyển vào album \"Đã xoá gần đây\" trong app Ảnh. Muốn giải phóng dung lượng ngay, hãy vào đó và chọn Xoá tất cả.")
+                .font(.footnote).foregroundColor(.secondary)
+            if let u = URL(string: "photos-redirect://") {
+                Link(destination: u) {
+                    Label("Mở app Ảnh", systemImage: "arrow.up.forward.app").font(.footnote.weight(.semibold))
+                }
+            }
+        }
     }
+}
+
+func authenticate(_ reason: String) async -> Bool {
+    let ctx = LAContext()
+    var err: NSError?
+    guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { return false }
+    return (try? await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false
 }
