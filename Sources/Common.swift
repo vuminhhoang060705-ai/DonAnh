@@ -2,6 +2,60 @@ import SwiftUI
 import Photos
 import LocalAuthentication
 
+// MARK: - Giao diện iOS 26/27: bo góc mượt + Liquid Glass
+
+enum Radius {
+    static let card: CGFloat = 26
+    static let big: CGFloat = 36
+    static func thumb(_ side: CGFloat) -> CGFloat { min(16, max(8, side * 0.18)) }
+}
+
+extension View {
+    /// Nền kính Liquid Glass (iOS 26+), máy cũ dùng kính mờ.
+    @ViewBuilder
+    func glassBackground<S: Shape>(_ shape: S, tint: Color? = nil) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(tint.map { Glass.regular.tint($0) } ?? .regular, in: shape)
+        } else {
+            self.background(.regularMaterial, in: shape)
+        }
+        #else
+        self.background(.regularMaterial, in: shape)
+        #endif
+    }
+
+    /// Nút kính hình viên thuốc.
+    @ViewBuilder
+    func glassButton(prominent: Bool = false) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if prominent { self.buttonStyle(.glassProminent) } else { self.buttonStyle(.glass) }
+        } else {
+            if prominent { self.buttonStyle(.borderedProminent).buttonBorderShape(.capsule) }
+            else { self.buttonStyle(.bordered).buttonBorderShape(.capsule) }
+        }
+        #else
+        if prominent { self.buttonStyle(.borderedProminent).buttonBorderShape(.capsule) }
+        else { self.buttonStyle(.bordered).buttonBorderShape(.capsule) }
+        #endif
+    }
+
+    /// Thanh tab thu nhỏ khi cuộn (iOS 26+).
+    @ViewBuilder
+    func minimizeTabBarOnScroll() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
 func fmtSize(_ b: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: b, countStyle: .file)
 }
@@ -87,7 +141,7 @@ struct Thumb: View {
             }
         }
         .frame(width: side, height: side)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Radius.thumb(side), style: .continuous))
         .task(id: asset.localIdentifier) {
             image = await loadImage(asset, side: side * UIScreen.main.scale, network: false)
         }
@@ -107,7 +161,7 @@ struct SelectableThumb: View {
             ZStack(alignment: .topTrailing) {
                 Thumb(asset: item.asset, side: side)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: Radius.thumb(side), style: .continuous)
                             .stroke(selected ? Color.red : Color.clear, lineWidth: 3)
                     )
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -146,7 +200,7 @@ struct AccessView: View {
                 .padding(.horizontal, 30)
             if lib.status == .notDetermined {
                 Button("Cho phép") { Task { await lib.requestAccess() } }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .glassButton(prominent: true).controlSize(.large)
             } else {
                 Text("Bạn đã từ chối quyền truy cập. Vào Cài đặt › Dọn Ảnh › Ảnh và chọn \"Truy cập đầy đủ\".")
                     .font(.footnote).multilineTextAlignment(.center).foregroundColor(.secondary)
@@ -154,7 +208,7 @@ struct AccessView: View {
                 Button("Mở Cài đặt") {
                     if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .glassButton(prominent: true).controlSize(.large)
             }
         }
         .padding()
@@ -175,14 +229,14 @@ struct DeleteBar: View {
                     .fontWeight(.semibold)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
+            .padding(.vertical, 4)
         }
-        .buttonStyle(.borderedProminent)
+        .glassButton(prominent: true)
+        .controlSize(.large)
         .tint(.red)
         .disabled(count == 0)
         .padding(.horizontal)
         .padding(.vertical, 8)
-        .background(.bar)
     }
 }
 
