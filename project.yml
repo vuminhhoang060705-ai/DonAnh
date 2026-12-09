@@ -1,0 +1,40 @@
+name: DonAnh
+options:
+  bundleIdPrefix: com.minhhoang
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  DonAnh:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_NAME: DonAnh
+        PRODUCT_BUNDLE_IDENTIFIER: com.minhhoang.donanh
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Dọn Ảnh
+        CFBundleDevelopmentRegion: vi
+        CFBundleLocalizations: [vi]
+        NSPhotoLibraryUsageDescription: Dọn Ảnh cần quyền truy cập thư viện để quét dung lượng, tìm ảnh trùng và nén ảnh/video.
+        NSPhotoLibraryAddUsageDescription: Dọn Ảnh cần quyền lưu ảnh/video đã nén vào thư viện.
+        PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
