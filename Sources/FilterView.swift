@@ -62,6 +62,27 @@ struct FilterView: View {
                                   subtitle: lib.analyzed ? "\(b.count) ảnh · \(fmtSize(b.reduce(0) { $0 + $1.size }))" : "Chưa phân tích")
                     }
                     .disabled(!lib.analyzed)
+                    let br = lib.brightness
+                    let dark = lib.items.filter { !$0.isVideo && (br[$0.id] ?? 255) < 22 }
+                    NavigationLink {
+                        GridPickView(title: "Ảnh tối / chụp nhầm", source: { !$0.isVideo && (br[$0.id] ?? 255) < 22 })
+                    } label: {
+                        FilterRow(icon: "moon.fill", color: .indigo, title: "Ảnh tối / chụp nhầm",
+                                  subtitle: lib.analyzed ? "\(dark.count) ảnh · \(fmtSize(dark.reduce(0) { $0 + $1.size }))" : "Chưa phân tích")
+                    }
+                    .disabled(!lib.analyzed)
+                }
+
+                if !lib.pending.isEmpty {
+                    Section {
+                        let p = lib.pendingItems
+                        NavigationLink {
+                            TrashView()
+                        } label: {
+                            FilterRow(icon: "trash.fill", color: .red, title: "Thùng rác",
+                                      subtitle: "\(p.count) mục chờ xoá · \(fmtSize(p.reduce(0) { $0 + $1.size }))")
+                        }
+                    }
                 }
 
                 Section("Có sẵn") {
@@ -79,12 +100,19 @@ struct FilterView: View {
                         FilterRow(icon: "film.stack", color: .pink, title: "Video lớn (trên 100 MB)",
                                   subtitle: "\(bigVideos.count) video · \(fmtSize(bigVideos.reduce(0) { $0 + $1.size }))")
                     }
+                    let shortVideos = lib.items.filter { $0.isVideo && $0.asset.duration < 3 }
+                    NavigationLink {
+                        GridPickView(title: "Video dưới 3 giây", source: { $0.isVideo && $0.asset.duration < 3 })
+                    } label: {
+                        FilterRow(icon: "timer", color: .mint, title: "Video ngắn dưới 3 giây (quay nhầm)",
+                                  subtitle: "\(shortVideos.count) video · \(fmtSize(shortVideos.reduce(0) { $0 + $1.size }))")
+                    }
                     let lives = lib.items.filter { $0.isLive }
                     NavigationLink {
-                        GridPickView(title: "Live Photo", source: { $0.isLive }, sortBySize: true)
+                        GridPickView(title: "Live Photo", source: { $0.isLive }, sortBySize: true, liveAction: true)
                     } label: {
                         FilterRow(icon: "livephoto", color: .yellow, title: "Live Photo",
-                                  subtitle: "\(lives.count) ảnh · \(fmtSize(lives.reduce(0) { $0 + $1.size }))")
+                                  subtitle: "\(lives.count) ảnh · \(fmtSize(lives.reduce(0) { $0 + $1.size })) · có thể chuyển thành ảnh tĩnh")
                     }
                     let old = lib.items.filter { ($0.asset.creationDate ?? .distantFuture) < Date().addingTimeInterval(-3 * 365 * 86400) }
                     NavigationLink {
@@ -218,6 +246,7 @@ struct GridPickView: View {
     let title: String
     let source: (MediaItem) -> Bool
     var sortBySize = false
+    var liveAction = false
     @State private var selected = Set<String>()
 
     var body: some View {
@@ -237,9 +266,23 @@ struct GridPickView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 let sel = list.filter { selected.contains($0.id) }
+                VStack(spacing: 0) {
+                if liveAction && !sel.isEmpty {
+                    Button {
+                        lib.compressMode = .live
+                        lib.compressQueue = sel
+                        lib.tab = 2
+                    } label: {
+                        Label("Chuyển \(sel.count) ảnh thành ảnh tĩnh (bỏ phần video)", systemImage: "livephoto.slash")
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.horizontal).padding(.top, 8)
+                }
                 HStack(spacing: 0) {
                     if !sel.isEmpty {
                         Button {
+                            lib.compressMode = .compress
                             lib.compressQueue = sel
                             lib.tab = 2
                         } label: {
@@ -251,6 +294,7 @@ struct GridPickView: View {
                     DeleteBar(count: sel.count, bytes: sel.reduce(0) { $0 + $1.size }) {
                         Task { if await lib.delete(sel) { selected.subtract(sel.map(\.id)) } }
                     }
+                }
                 }
                 .background(.bar)
             }
