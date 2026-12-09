@@ -36,6 +36,7 @@ struct RootView: View {
                         .tabItem { Label("Nén", systemImage: "arrow.down.right.and.arrow.up.left") }
                         .tag(2)
                 }
+                .minimizeTabBarOnScroll()
                 .task { if !lib.scannedOnce { await lib.scan() } }
             } else {
                 AccessView()
