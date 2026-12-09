@@ -142,7 +142,7 @@ struct FilterRow: View {
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundColor(.white)
                 .frame(width: 36, height: 36)
-                .background(color, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(color.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body)
                 Text(subtitle).font(.caption).foregroundColor(.secondary)
@@ -274,9 +274,10 @@ struct GridPickView: View {
                         lib.tab = 2
                     } label: {
                         Label("Chuyển \(sel.count) ảnh thành ảnh tĩnh (bỏ phần video)", systemImage: "livephoto.slash")
-                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity).padding(.vertical, 4)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .glassButton(prominent: true)
+                    .controlSize(.large)
                     .padding(.horizontal).padding(.top, 8)
                 }
                 HStack(spacing: 0) {
@@ -286,9 +287,10 @@ struct GridPickView: View {
                             lib.compressQueue = sel
                             lib.tab = 2
                         } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left").padding(.vertical, 6)
+                            Image(systemName: "arrow.down.right.and.arrow.up.left").padding(.vertical, 4)
                         }
-                        .buttonStyle(.bordered)
+                        .glassButton()
+                        .controlSize(.large)
                         .padding(.leading)
                     }
                     DeleteBar(count: sel.count, bytes: sel.reduce(0) { $0 + $1.size }) {
@@ -296,7 +298,6 @@ struct GridPickView: View {
                     }
                 }
                 }
-                .background(.bar)
             }
     }
 }
