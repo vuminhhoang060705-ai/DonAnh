@@ -39,21 +39,12 @@ struct SettingsView: View {
                     Text("App sẽ khoá mỗi khi bạn thoát ra màn hình chính.")
                 }
 
-                Section("Lướt dọn") {
-                    Button("Hiện lại \(lib.kept.count) ảnh đã chọn Giữ") { lib.kept = [] }
-                        .disabled(lib.kept.isEmpty)
-                }
-
                 Section {
                     Button("Xoá dữ liệu phân tích và quét lại") {
                         for n in ["sizes.plist", "features.plist"] {
                             try? FileManager.default.removeItem(at: DiskCache.url(n))
                         }
-                        lib.analyzed = false
-                        lib.duplicateGroups = []
-                        lib.similarGroups = []
-                        lib.sharpness = [:]
-                        lib.brightness = [:]
+                        lib.resetAnalysis()
                         Task { await lib.scan() }
                     }
                 } footer: {
