@@ -66,23 +66,57 @@ func fmtDuration(_ d: Double) -> String {
     return String(format: "%d:%02d", s / 60, s % 60)
 }
 
-func fmtDate(_ d: Date?) -> String {
-    guard let d else { return "" }
+private let dateFormatter: DateFormatter = {
     let f = DateFormatter()
     f.locale = Locale(identifier: "vi_VN")
     f.dateFormat = "dd/MM/yyyy"
-    return f.string(from: d)
+    return f
+}()
+
+func fmtDate(_ d: Date?) -> String {
+    guard let d else { return "" }
+    return dateFormatter.string(from: d)
 }
+
+/// Bộ nhớ đệm ảnh thu nhỏ, cuộn lại không phải tải lại.
+let thumbCache: NSCache<NSString, UIImage> = {
+    let c = NSCache<NSString, UIImage>()
+    c.countLimit = 600
+    return c
+}()
 
 struct MediaItem: Identifiable, Hashable {
     let asset: PHAsset
     let size: Int64
+    // Lưu sẵn để lọc/sắp xếp nhanh, không phải hỏi Photos mỗi lần
+    let id: String
+    let key: String
+    let isVideo: Bool
+    let isScreenshot: Bool
+    let isLive: Bool
+    let date: Date?
+    let duration: Double
+    let pixels: Int
+    let landscape: Bool
 
-    var id: String { asset.localIdentifier }
-    var isVideo: Bool { asset.mediaType == .video }
-    var isScreenshot: Bool { asset.mediaSubtypes.contains(.photoScreenshot) }
-    var isLive: Bool { asset.mediaSubtypes.contains(.photoLive) }
-    var pixels: Int { asset.pixelWidth * asset.pixelHeight }
+    init(asset: PHAsset, size: Int64) {
+        self.asset = asset
+        self.size = size
+        id = asset.localIdentifier
+        key = MediaItem.cacheKey(asset)
+        isVideo = asset.mediaType == .video
+        let sub = asset.mediaSubtypes
+        isScreenshot = sub.contains(.photoScreenshot)
+        isLive = sub.contains(.photoLive)
+        date = asset.creationDate
+        duration = asset.duration
+        pixels = asset.pixelWidth * asset.pixelHeight
+        landscape = asset.pixelWidth >= asset.pixelHeight
+    }
+
+    static func cacheKey(_ a: PHAsset) -> String {
+        a.localIdentifier + "|" + String(Int(a.modificationDate?.timeIntervalSince1970 ?? 0))
+    }
 
     var kindLabel: String {
         if isVideo { return "Video" }
@@ -93,9 +127,9 @@ struct MediaItem: Identifiable, Hashable {
 
     var detail: String {
         var parts: [String] = [kindLabel]
-        if isVideo { parts.append(fmtDuration(asset.duration)) }
+        if isVideo { parts.append(fmtDuration(duration)) }
         parts.append("\(asset.pixelWidth)×\(asset.pixelHeight)")
-        let d = fmtDate(asset.creationDate)
+        let d = fmtDate(date)
         if !d.isEmpty { parts.append(d) }
         return parts.joined(separator: " · ")
     }
@@ -143,7 +177,12 @@ struct Thumb: View {
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: Radius.thumb(side), style: .continuous))
         .task(id: asset.localIdentifier) {
-            image = await loadImage(asset, side: side * UIScreen.main.scale, network: false)
+            let key = "\(asset.localIdentifier)|\(Int(side))" as NSString
+            if let c = thumbCache.object(forKey: key) { image = c; return }
+            if let img = await loadImage(asset, side: side * 3, network: false) {
+                thumbCache.setObject(img, forKey: key)
+                image = img
+            }
         }
     }
 }
