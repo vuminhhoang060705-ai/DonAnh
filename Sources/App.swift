@@ -29,9 +29,6 @@ struct RootView: View {
                     FilterView()
                         .tabItem { Label("Lọc ảnh", systemImage: "sparkles") }
                         .tag(1)
-                    SwipeView()
-                        .tabItem { Label("Lướt dọn", systemImage: "hand.draw.fill") }
-                        .tag(3)
                     CompressView()
                         .tabItem { Label("Nén", systemImage: "arrow.down.right.and.arrow.up.left") }
                         .tag(2)
