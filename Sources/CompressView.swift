@@ -265,7 +265,6 @@ final class CompressModel: ObservableObject {
         lib.compressQueue = []
         UIApplication.shared.isIdleTimerDisabled = false
         running = false
-        await lib.scan()
     }
 }
 
