@@ -21,7 +21,7 @@ struct FilterView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Đang phân tích ảnh… \(Int(lib.analyzeProgress * 100))%").font(.subheadline)
                             ProgressView(value: lib.analyzeProgress)
-                            Text("Lần đầu có thể mất vài phút với thư viện lớn. Những lần sau sẽ nhanh hơn nhiều.")
+                            Text("Lần đầu có thể mất một lúc với thư viện lớn. Kết quả được nhớ lại, lần sau app tự cập nhật trong vài giây.")
                                 .font(.caption).foregroundColor(.secondary)
                         }
                         .padding(.vertical, 4)
@@ -73,53 +73,37 @@ struct FilterView: View {
                     .disabled(!lib.analyzed)
                 }
 
-                if !lib.pending.isEmpty {
-                    Section {
-                        let p = lib.pendingItems
-                        NavigationLink {
-                            TrashView()
-                        } label: {
-                            FilterRow(icon: "trash.fill", color: .red, title: "Thùng rác",
-                                      subtitle: "\(p.count) mục chờ xoá · \(fmtSize(p.reduce(0) { $0 + $1.size }))")
-                        }
-                    }
-                }
-
                 Section("Có sẵn") {
-                    let shots = lib.items.filter { $0.isScreenshot }
+                    let st = lib.stats
                     NavigationLink {
                         GridPickView(title: "Ảnh chụp màn hình", source: { $0.isScreenshot })
                     } label: {
                         FilterRow(icon: "iphone", color: .purple, title: "Ảnh chụp màn hình",
-                                  subtitle: "\(shots.count) ảnh · \(fmtSize(shots.reduce(0) { $0 + $1.size }))")
+                                  subtitle: "\(st.screenshot.count) ảnh · \(fmtSize(st.screenshot.bytes))")
                     }
-                    let bigVideos = lib.items.filter { $0.isVideo && $0.size >= 100_000_000 }
                     NavigationLink {
                         GridPickView(title: "Video trên 100 MB", source: { $0.isVideo && $0.size >= 100_000_000 }, sortBySize: true)
                     } label: {
                         FilterRow(icon: "film.stack", color: .pink, title: "Video lớn (trên 100 MB)",
-                                  subtitle: "\(bigVideos.count) video · \(fmtSize(bigVideos.reduce(0) { $0 + $1.size }))")
+                                  subtitle: "\(st.bigVideo.count) video · \(fmtSize(st.bigVideo.bytes))")
                     }
-                    let shortVideos = lib.items.filter { $0.isVideo && $0.asset.duration < 3 }
                     NavigationLink {
-                        GridPickView(title: "Video dưới 3 giây", source: { $0.isVideo && $0.asset.duration < 3 })
+                        GridPickView(title: "Video dưới 3 giây", source: { $0.isVideo && $0.duration < 3 })
                     } label: {
                         FilterRow(icon: "timer", color: .mint, title: "Video ngắn dưới 3 giây (quay nhầm)",
-                                  subtitle: "\(shortVideos.count) video · \(fmtSize(shortVideos.reduce(0) { $0 + $1.size }))")
+                                  subtitle: "\(st.shortVideo.count) video · \(fmtSize(st.shortVideo.bytes))")
                     }
-                    let lives = lib.items.filter { $0.isLive }
                     NavigationLink {
                         GridPickView(title: "Live Photo", source: { $0.isLive }, sortBySize: true, liveAction: true)
                     } label: {
                         FilterRow(icon: "livephoto", color: .yellow, title: "Live Photo",
-                                  subtitle: "\(lives.count) ảnh · \(fmtSize(lives.reduce(0) { $0 + $1.size })) · có thể chuyển thành ảnh tĩnh")
+                                  subtitle: "\(st.live.count) ảnh · \(fmtSize(st.live.bytes)) · có thể chuyển thành ảnh tĩnh")
                     }
-                    let old = lib.items.filter { ($0.asset.creationDate ?? .distantFuture) < Date().addingTimeInterval(-3 * 365 * 86400) }
                     NavigationLink {
-                        GridPickView(title: "Cũ hơn 3 năm", source: { ($0.asset.creationDate ?? .distantFuture) < Date().addingTimeInterval(-3 * 365 * 86400) }, sortBySize: true)
+                        GridPickView(title: "Cũ hơn 3 năm", source: { ($0.date ?? .distantFuture) < Date().addingTimeInterval(-3 * 365 * 86400) }, sortBySize: true)
                     } label: {
                         FilterRow(icon: "clock.arrow.circlepath", color: .gray, title: "Ảnh & video cũ hơn 3 năm",
-                                  subtitle: "\(old.count) mục · \(fmtSize(old.reduce(0) { $0 + $1.size }))")
+                                  subtitle: "\(st.old.count) mục · \(fmtSize(st.old.bytes))")
                     }
                 }
 
