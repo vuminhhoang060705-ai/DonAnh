@@ -31,22 +31,29 @@ struct ScanView: View {
     @State private var limit = 200
     @State private var showSettings = false
 
-    var filtered: [MediaItem] {
-        let list = lib.items.filter { kind.match($0) }
+    @State private var list: [MediaItem] = []
+    @State private var listBytes: Int64 = 0
+
+    /// Lọc + sắp xếp chỉ khi dữ liệu hoặc bộ lọc đổi, không tính lại mỗi lần vẽ màn hình.
+    func refreshList() {
+        var l = lib.items.filter { kind.match($0) }
         switch order {
-        case .largest: return list.sorted { $0.size > $1.size }
-        case .smallest: return list.sorted { $0.size < $1.size }
-        case .newest: return list.sorted { ($0.asset.creationDate ?? .distantPast) > ($1.asset.creationDate ?? .distantPast) }
-        case .oldest: return list.sorted { ($0.asset.creationDate ?? .distantPast) < ($1.asset.creationDate ?? .distantPast) }
-        case .longest: return list.sorted { $0.asset.duration > $1.asset.duration }
+        case .largest: l.sort { $0.size > $1.size }
+        case .smallest: l.sort { $0.size < $1.size }
+        case .newest: l.sort { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+        case .oldest: l.sort { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
+        case .longest: l.sort { $0.duration > $1.duration }
         }
+        list = l
+        listBytes = l.reduce(0) { $0 + $1.size }
+        let ids = Set(l.map(\.id))
+        selection = selection.filter { ids.contains($0) }
     }
 
-    var selectedItems: [MediaItem] { lib.items.filter { selection.contains($0.id) } }
+    var selectedItems: [MediaItem] { list.filter { selection.contains($0.id) } }
 
     var body: some View {
         NavigationStack {
-            let list = filtered
             List(selection: $selection) {
                 Section { SummaryCard() }
 
@@ -74,7 +81,7 @@ struct ScanView: View {
                     }
                 } header: {
                     HStack {
-                        Text("\(list.count) mục · \(fmtSize(list.reduce(0) { $0 + $1.size }))")
+                        Text("\(list.count) mục · \(fmtSize(listBytes))")
                         Spacer()
                         Menu {
                             Picker("Sắp xếp", selection: $order) {
@@ -91,7 +98,10 @@ struct ScanView: View {
             .navigationTitle("Dung lượng")
             .navigationDestination(for: MediaItem.self) { MediaDetailView(item: $0) }
             .refreshable { await lib.scan() }
-            .onChange(of: kind) { _ in limit = 200 }
+            .onChange(of: kind) { _ in limit = 200; refreshList() }
+            .onChange(of: order) { _ in refreshList() }
+            .onChange(of: lib.version) { _ in refreshList() }
+            .onAppear { refreshList() }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(editMode.isEditing ? "Xong" : "Chọn") {
@@ -103,6 +113,12 @@ struct ScanView: View {
                 if !editMode.isEditing {
                     ToolbarItem(placement: .navigationBarLeading) {
                         Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    }
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button { Task { await lib.scan() } } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .disabled(lib.scanning)
                     }
                 }
                 if editMode.isEditing {
@@ -165,14 +181,11 @@ struct SummaryCard: View {
     @EnvironmentObject var lib: PhotoLibrary
 
     var body: some View {
-        let total = lib.total
-        let photo = lib.stat { !$0.isVideo && !$0.isScreenshot && !$0.isLive }
-        let live = lib.stat { $0.isLive }
-        let shot = lib.stat { $0.isScreenshot }
-        let video = lib.stat { $0.isVideo }
-        let parts: [(String, Color, PhotoLibrary.Stat)] = [
-            ("Ảnh", .blue, photo), ("Live Photo", .yellow, live),
-            ("Chụp màn hình", .purple, shot), ("Video", .pink, video)
+        let st = lib.stats
+        let total = st.total
+        let parts: [(String, Color, LibraryStats.Stat)] = [
+            ("Ảnh", .blue, st.photo), ("Live Photo", .yellow, st.live),
+            ("Chụp màn hình", .purple, st.screenshot), ("Video", .pink, st.video)
         ]
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
@@ -181,10 +194,21 @@ struct SummaryCard: View {
                     Text(fmtSize(total.bytes)).font(.system(size: 34, weight: .bold, design: .rounded))
                 }
                 Spacer()
-                if lib.scanning {
-                    ProgressView().padding(.trailing, 4)
-                } else {
-                    Text("\(total.count) mục").font(.subheadline).foregroundColor(.secondary)
+                VStack(alignment: .trailing, spacing: 2) {
+                    if lib.scanning {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                            if lib.progress > 0 && lib.progress < 1 {
+                                Text("\(Int(lib.progress * 100))%").font(.caption).monospacedDigit()
+                            }
+                        }
+                    } else {
+                        Text("\(total.count) mục").font(.subheadline).foregroundColor(.secondary)
+                    }
+                    if let t = lib.lastScan {
+                        Text("Cập nhật \(t.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption2).foregroundColor(.secondary)
+                    }
                 }
             }
             GeometryReader { geo in
