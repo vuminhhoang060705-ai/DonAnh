@@ -24,13 +24,46 @@ enum DiskCache {
     }
 }
 
+/// Thống kê tính sẵn mỗi khi danh sách ảnh thay đổi (để giao diện không phải tính lại).
+struct LibraryStats {
+    struct Stat { var count = 0; var bytes: Int64 = 0 }
+    var total = Stat(), photo = Stat(), live = Stat(), screenshot = Stat(), video = Stat()
+    var bigVideo = Stat(), shortVideo = Stat(), old = Stat()
+
+    init() {}
+    init(_ items: [MediaItem]) {
+        let oldDate = Date().addingTimeInterval(-3 * 365 * 86400)
+        for m in items {
+            total.count += 1; total.bytes += m.size
+            if m.isVideo {
+                video.count += 1; video.bytes += m.size
+                if m.size >= 100_000_000 { bigVideo.count += 1; bigVideo.bytes += m.size }
+                if m.duration < 3 { shortVideo.count += 1; shortVideo.bytes += m.size }
+            } else if m.isScreenshot {
+                screenshot.count += 1; screenshot.bytes += m.size
+            } else if m.isLive {
+                live.count += 1; live.bytes += m.size
+            } else {
+                photo.count += 1; photo.bytes += m.size
+            }
+            if let d = m.date, d < oldDate { old.count += 1; old.bytes += m.size }
+        }
+    }
+}
+
 @MainActor
-final class PhotoLibrary: ObservableObject {
+final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published var status: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-    @Published var items: [MediaItem] = []
+    @Published var items: [MediaItem] = [] {
+        didSet { stats = LibraryStats(items); version += 1 }
+    }
+    @Published private(set) var stats = LibraryStats()
+    /// Tăng mỗi khi danh sách đổi, để các màn hình biết cần tính lại.
+    @Published private(set) var version = 0
     @Published var scanning = false
     @Published var progress: Double = 0
     @Published var scannedOnce = false
+    @Published var lastScan: Date?
 
     @Published var analyzing = false
     @Published var analyzeProgress: Double = 0
@@ -40,31 +73,59 @@ final class PhotoLibrary: ObservableObject {
     @Published var sharpness: [String: Double] = [:]
     @Published var brightness: [String: Double] = [:]
 
-    /// Thùng rác trong app (chờ xoá thật)
-    @Published var pending: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "pending") ?? []) {
-        didSet { UserDefaults.standard.set(Array(pending), forKey: "pending") }
-    }
-    /// Ảnh đã chọn "Giữ" khi lướt dọn
-    @Published var kept: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "kept") ?? []) {
-        didSet { UserDefaults.standard.set(Array(kept), forKey: "kept") }
-    }
     /// Tổng dung lượng đã dọn được
     @Published var savedBytes: Int64 = Int64(UserDefaults.standard.integer(forKey: "savedBytes")) {
         didSet { UserDefaults.standard.set(Int(savedBytes), forKey: "savedBytes") }
     }
     @Published var compressMode: CompressMode = .compress
 
-    var pendingItems: [MediaItem] { items.filter { pending.contains($0.id) } }
-
     @Published var tab = 0
     @Published var compressQueue: [MediaItem] = []
 
+    /// Đã từng phân tích → lần sau tự phân tích lại (nhanh vì có bộ nhớ đệm).
+    private var analyzedOnce: Bool {
+        get { UserDefaults.standard.bool(forKey: "analyzedOnce") }
+        set { UserDefaults.standard.set(newValue, forKey: "analyzedOnce") }
+    }
+    private var observing = false
+    private var rescanPending = false
+    private var rescanTask: Task<Void, Never>?
+    private var featureByID: [String: Feature] = [:]
+
     var hasAccess: Bool { status == .authorized || status == .limited }
+
+    override init() {
+        super.init()
+        if hasAccess { startObserving() }
+    }
 
     func requestAccess() async {
         let s = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         status = s
-        if hasAccess { await scan() }
+        if hasAccess {
+            startObserving()
+            await scan()
+        }
+    }
+
+    private func startObserving() {
+        guard !observing else { return }
+        observing = true
+        PHPhotoLibrary.shared().register(self)
+    }
+
+    /// Thư viện ảnh thay đổi (chụp ảnh mới, xoá, lưu bản nén…) → tự quét lại sau 1 giây.
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor in self.scheduleRescan() }
+    }
+
+    private func scheduleRescan() {
+        rescanTask?.cancel()
+        rescanTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.scan()
+        }
     }
 
     nonisolated static func sizeOf(_ a: PHAsset) -> Int64 {
@@ -78,50 +139,73 @@ final class PhotoLibrary: ObservableObject {
     // MARK: Quét dung lượng
 
     func scan() async {
-        guard hasAccess, !scanning else { return }
+        guard hasAccess else { return }
+        if scanning || analyzing { rescanPending = true; return }
         scanning = true
         progress = 0
         let result: [MediaItem] = await Task.detached(priority: .userInitiated) { [weak self] in
-            var cache = DiskCache.load("sizes.plist", [String: Int64].self) ?? [:]
-            var newCache: [String: Int64] = [:]
+            let cache = DiskCache.load("sizes.plist", [String: Int64].self) ?? [:]
             let opts = PHFetchOptions()
             opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            opts.predicate = NSPredicate(format: "mediaType == %d || mediaType == %d",
+                                         PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
             let fetch = PHAsset.fetchAssets(with: opts)
-            let n = fetch.count
-            var out: [MediaItem] = []
-            out.reserveCapacity(n)
+            var assets: [PHAsset] = []
+            assets.reserveCapacity(fetch.count)
+            fetch.enumerateObjects { a, _, _ in assets.append(a) }
+            let all = assets
+            let n = all.count
+            let keys = all.map { MediaItem.cacheKey($0) }
+
+            // Lấy dung lượng đã nhớ, chỉ tính lại ảnh mới/đã sửa
+            var sizes = [Int64](repeating: -1, count: n)
+            var missing: [Int] = []
             for i in 0..<n {
-                let a = fetch.object(at: i)
-                if a.mediaType != .image && a.mediaType != .video { continue }
-                let key = a.localIdentifier + "|" + String(Int(a.modificationDate?.timeIntervalSince1970 ?? 0))
-                let size: Int64
-                if let c = cache[key] { size = c } else { size = PhotoLibrary.sizeOf(a) }
-                newCache[key] = size
-                out.append(MediaItem(asset: a, size: size))
-                if i % 250 == 0 {
-                    let p = Double(i) / Double(max(n, 1))
-                    await MainActor.run { self?.progress = p }
-                }
+                if let c = cache[keys[i]] { sizes[i] = c } else { missing.append(i) }
             }
-            cache = newCache
-            DiskCache.save("sizes.plist", cache)
-            return out
+            // Tính song song trên nhiều nhân CPU
+            let chunk = 500
+            var done = 0
+            var start = 0
+            while start < missing.count {
+                let slice = Array(missing[start..<min(start + chunk, missing.count)])
+                sizes.withUnsafeMutableBufferPointer { buf in
+                    DispatchQueue.concurrentPerform(iterations: slice.count) { j in
+                        let i = slice[j]
+                        buf[i] = PhotoLibrary.sizeOf(all[i])
+                    }
+                }
+                done += slice.count
+                start += chunk
+                let p = Double(done) / Double(max(missing.count, 1))
+                await MainActor.run { self?.progress = p }
+            }
+            if !missing.isEmpty || cache.count != n {
+                var newCache: [String: Int64] = [:]
+                newCache.reserveCapacity(n)
+                for i in 0..<n { newCache[keys[i]] = sizes[i] }
+                DiskCache.save("sizes.plist", newCache)
+            }
+            return (0..<n).map { MediaItem(asset: all[$0], size: max(0, sizes[$0])) }
         }.value
         items = result
-        if !result.isEmpty && status == .authorized {
-            let ids = Set(result.map(\.id))
-            let p = pending.intersection(ids)
-            if p.count != pending.count { pending = p }
-            let k = kept.intersection(ids)
-            if k.count != kept.count { kept = k }
-        }
+        let ids = Set(result.map(\.id))
+        compressQueue.removeAll { !ids.contains($0.id) }
         scanning = false
         scannedOnce = true
+        lastScan = Date()
         progress = 1
-        if analyzed { await regroup() }
+
+        if analyzedOnce {
+            await analyze()
+        }
+        if rescanPending {
+            rescanPending = false
+            await scan()
+        }
     }
 
-    // MARK: Phân tích ảnh trùng / mờ
+    // MARK: Phân tích ảnh trùng / mờ / tối
 
     func analyze() async {
         guard !analyzing else { return }
@@ -131,54 +215,78 @@ final class PhotoLibrary: ObservableObject {
         let photos = items.filter { !$0.isVideo }
         let feats: [String: Feature] = await Task.detached(priority: .userInitiated) { [weak self] in
             let cache = DiskCache.load("features.plist", [String: Feature].self) ?? [:]
-            var out: [String: Feature] = [:]
-            let mgr = PHImageManager.default()
-            let o = PHImageRequestOptions()
-            o.isSynchronous = true
-            o.deliveryMode = .highQualityFormat
-            o.resizeMode = .fast
-            o.isNetworkAccessAllowed = false
             let n = photos.count
-            for (i, it) in photos.enumerated() {
-                let key = it.id + "|" + String(Int(it.asset.modificationDate?.timeIntervalSince1970 ?? 0))
-                if let f = cache[key], f.b != nil {
-                    out[key] = f
-                } else {
-                    autoreleasepool {
-                        var img: UIImage?
-                        mgr.requestImage(for: it.asset, targetSize: CGSize(width: 256, height: 256),
-                                         contentMode: .aspectFit, options: o) { im, _ in img = im }
-                        if let cg = img?.cgImage, let f = Analyzer.features(cg) { out[key] = f }
+            var result = [Feature?](repeating: nil, count: n)
+            var missing: [Int] = []
+            for i in 0..<n {
+                if let f = cache[photos[i].key], f.b != nil { result[i] = f } else { missing.append(i) }
+            }
+            let mgr = PHImageManager.default()
+            let chunk = 120
+            var done = 0
+            var start = 0
+            while start < missing.count {
+                let slice = Array(missing[start..<min(start + chunk, missing.count)])
+                result.withUnsafeMutableBufferPointer { buf in
+                    DispatchQueue.concurrentPerform(iterations: slice.count) { j in
+                        let i = slice[j]
+                        autoreleasepool {
+                            let o = PHImageRequestOptions()
+                            o.isSynchronous = true
+                            o.deliveryMode = .highQualityFormat
+                            o.resizeMode = .fast
+                            o.isNetworkAccessAllowed = false
+                            var img: UIImage?
+                            mgr.requestImage(for: photos[i].asset, targetSize: CGSize(width: 256, height: 256),
+                                             contentMode: .aspectFit, options: o) { im, _ in img = im }
+                            if let cg = img?.cgImage { buf[i] = Analyzer.features(cg) }
+                        }
                     }
                 }
-                if i % 50 == 0 {
-                    let p = Double(i) / Double(max(n, 1))
-                    await MainActor.run { self?.analyzeProgress = p }
-                }
+                done += slice.count
+                start += chunk
+                let p = Double(done) / Double(max(missing.count, 1))
+                await MainActor.run { self?.analyzeProgress = p }
             }
-            DiskCache.save("features.plist", out)
+            var out: [String: Feature] = [:]
+            out.reserveCapacity(n)
+            for i in 0..<n { if let f = result[i] { out[photos[i].key] = f } }
+            if !missing.isEmpty || cache.count != out.count { DiskCache.save("features.plist", out) }
             return out
         }.value
-        var hashes: [String: Double] = [:]
+        var sharp: [String: Double] = [:]
         var bright: [String: Double] = [:]
-        featureByID = [:]
+        var byID: [String: Feature] = [:]
         for it in photos {
-            let key = it.id + "|" + String(Int(it.asset.modificationDate?.timeIntervalSince1970 ?? 0))
-            if let f = feats[key] {
-                featureByID[it.id] = f
-                hashes[it.id] = f.s
+            if let f = feats[it.key] {
+                byID[it.id] = f
+                sharp[it.id] = f.s
                 bright[it.id] = f.b ?? 128
             }
         }
-        sharpness = hashes
+        featureByID = byID
+        sharpness = sharp
         brightness = bright
         await regroup()
         analyzing = false
         analyzed = true
+        analyzedOnce = true
         analyzeProgress = 1
+        if rescanPending {
+            rescanPending = false
+            await scan()
+        }
     }
 
-    private var featureByID: [String: Feature] = [:]
+    func resetAnalysis() {
+        analyzedOnce = false
+        analyzed = false
+        featureByID = [:]
+        duplicateGroups = []
+        similarGroups = []
+        sharpness = [:]
+        brightness = [:]
+    }
 
     func regroup() async {
         let photos = items.filter { !$0.isVideo && featureByID[$0.id] != nil }
@@ -205,8 +313,6 @@ final class PhotoLibrary: ObservableObject {
         }
         let ids = Set(del.map(\.id))
         if countSaved { savedBytes += del.reduce(0) { $0 + $1.size } }
-        pending.subtract(ids)
-        kept.subtract(ids)
         items.removeAll { ids.contains($0.id) }
         compressQueue.removeAll { ids.contains($0.id) }
         duplicateGroups = duplicateGroups.map { $0.filter { !ids.contains($0.id) } }.filter { $0.count > 1 }
@@ -217,15 +323,6 @@ final class PhotoLibrary: ObservableObject {
             featureByID.removeValue(forKey: id)
         }
         return true
-    }
-
-    // MARK: Thống kê
-
-    struct Stat { var count = 0; var bytes: Int64 = 0 }
-
-    var total: Stat { items.reduce(into: Stat()) { $0.count += 1; $0.bytes += $1.size } }
-    func stat(_ f: (MediaItem) -> Bool) -> Stat {
-        items.reduce(into: Stat()) { if f($1) { $0.count += 1; $0.bytes += $1.size } }
     }
 }
 
@@ -278,7 +375,7 @@ enum Analyzer {
     static func group(_ photos: [MediaItem], _ f: [String: Feature]) -> ([[MediaItem]], [[MediaItem]]) {
         let n = photos.count
         let hashes = photos.map { f[$0.id]?.h ?? 0 }
-        let land = photos.map { $0.asset.pixelWidth >= $0.asset.pixelHeight }
+        let land = photos.map { $0.landscape }
 
         var parent = Array(0..<n)
         func find(_ x: Int) -> Int {
@@ -309,16 +406,16 @@ enum Analyzer {
         // Giống nhau: chụp liên tiếp trong vòng 3 phút và khá giống
         parent = Array(0..<n)
         let order = (0..<n).sorted {
-            (photos[$0].asset.creationDate ?? .distantPast) < (photos[$1].asset.creationDate ?? .distantPast)
+            (photos[$0].date ?? .distantPast) < (photos[$1].date ?? .distantPast)
         }
         for a in 0..<order.count {
             let i = order[a]
             if inDup.contains(i) { continue }
-            guard let di = photos[i].asset.creationDate else { continue }
+            guard let di = photos[i].date else { continue }
             var b = a + 1
             while b < order.count {
                 let j = order[b]
-                guard let dj = photos[j].asset.creationDate, dj.timeIntervalSince(di) <= 180 else { break }
+                guard let dj = photos[j].date, dj.timeIntervalSince(di) <= 180 else { break }
                 if !inDup.contains(j) && land[i] == land[j] && (hashes[i] ^ hashes[j]).nonzeroBitCount <= 12 {
                     union(i, j)
                 }
@@ -334,7 +431,7 @@ enum Analyzer {
 
         func waste(_ g: [MediaItem]) -> Int64 { g.dropFirst().reduce(0) { $0 + $1.size } }
         dups.sort { waste($0) > waste($1) }
-        sims.sort { ($0.first?.asset.creationDate ?? .distantPast) > ($1.first?.asset.creationDate ?? .distantPast) }
+        sims.sort { ($0.first?.date ?? .distantPast) > ($1.first?.date ?? .distantPast) }
         return (dups, sims)
     }
 
