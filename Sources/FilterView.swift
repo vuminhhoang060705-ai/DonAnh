@@ -75,6 +75,13 @@ struct FilterView: View {
 
                 Section("Có sẵn") {
                     let st = lib.stats
+                    let vd = lib.videoDupGroups
+                    NavigationLink {
+                        GroupsView(title: "Video trùng lặp", groups: vd, kind: .video)
+                    } label: {
+                        FilterRow(icon: "film.stack.fill", color: .red, title: "Video trùng lặp",
+                                  subtitle: "\(vd.count) nhóm · thừa \(fmtSize(waste(vd)))")
+                    }
                     NavigationLink {
                         GridPickView(title: "Ảnh chụp màn hình", source: { $0.isScreenshot })
                     } label: {
@@ -107,6 +114,17 @@ struct FilterView: View {
                     }
                 }
 
+                Section {
+                    NavigationLink {
+                        AlbumsView()
+                    } label: {
+                        FilterRow(icon: "rectangle.stack.fill", color: .cyan, title: "Theo album",
+                                  subtitle: lib.albums.isEmpty ? "Không có album" : "\(lib.albums.count) album · Zalo, Messenger… nặng nhất lên đầu")
+                    }
+                } header: {
+                    Text("Album")
+                }
+
                 Section { DeletedNote() }
             }
             .navigationTitle("Lọc ảnh")
@@ -136,7 +154,41 @@ struct FilterRow: View {
     }
 }
 
-enum GroupKind { case duplicate, similar }
+enum GroupKind { case duplicate, similar, video }
+
+struct AlbumsView: View {
+    @EnvironmentObject var lib: PhotoLibrary
+
+    var body: some View {
+        List {
+            if lib.albums.isEmpty {
+                Text("Không tìm thấy album nào.").foregroundColor(.secondary)
+            }
+            ForEach(lib.albums) { a in
+                NavigationLink {
+                    let ids = a.ids
+                    GridPickView(title: a.title, source: { ids.contains($0.id) }, sortBySize: true)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(a.title)
+                            Text("\(a.count) mục").font(.caption).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Text(fmtSize(a.bytes)).fontWeight(.semibold)
+                    }
+                }
+            }
+            Section {
+                Text("Xoá ảnh trong album là xoá khỏi cả thư viện, không chỉ khỏi album.")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
+        }
+        .navigationTitle("Theo album")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await lib.loadAlbums() }
+    }
+}
 
 struct GroupsView: View {
     @EnvironmentObject var lib: PhotoLibrary
@@ -147,7 +199,11 @@ struct GroupsView: View {
     @State private var initialized = false
 
     var live: [[MediaItem]] {
-        kind == .duplicate ? lib.duplicateGroups : lib.similarGroups
+        switch kind {
+        case .duplicate: return lib.duplicateGroups
+        case .similar: return lib.similarGroups
+        case .video: return lib.videoDupGroups
+        }
     }
 
     var selectedItems: [MediaItem] { live.flatMap { $0 }.filter { selected.contains($0.id) } }
@@ -168,9 +224,9 @@ struct GroupsView: View {
                     }
                     .frame(maxWidth: .infinity).padding(.top, 80)
                 } else {
-                    Text(kind == .duplicate
-                         ? "Ảnh đầu tiên mỗi nhóm (nhãn GIỮ) là bản tốt nhất. Các bản còn lại đã được chọn sẵn để xoá, bạn có thể chạm để bỏ chọn."
-                         : "Ảnh đầu tiên mỗi nhóm (nhãn GIỮ) là ảnh nét và lớn nhất. Hãy xem lại trước khi xoá vì đây là ảnh giống nhau, không phải giống hệt.")
+                    Text(kind == .similar
+                         ? "Ảnh đầu tiên mỗi nhóm (nhãn GIỮ) là ảnh nét và lớn nhất. Hãy xem lại trước khi xoá vì đây là ảnh giống nhau, không phải giống hệt. Nhấn giữ một ảnh để xem lớn."
+                         : "Mục đầu tiên mỗi nhóm (nhãn GIỮ) là bản nên giữ. Các bản còn lại đã được chọn sẵn để xoá, chạm để bỏ chọn, nhấn giữ để xem lớn.")
                         .font(.footnote).foregroundColor(.secondary)
                         .padding(.horizontal)
                 }
@@ -178,7 +234,7 @@ struct GroupsView: View {
                     let g = gs[gi]
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("\(g.count) ảnh · \(fmtDate(g.first?.asset.creationDate))").font(.subheadline.weight(.semibold))
+                            Text("\(g.count) \(kind == .video ? "video" : "ảnh") · \(fmtDate(g.first?.date))").font(.subheadline.weight(.semibold))
                             Spacer()
                             let allOthers = Set(g.dropFirst().map(\.id))
                             Button(allOthers.isSubset(of: selected) ? "Bỏ chọn" : "Chọn bản thừa") {
