@@ -46,6 +46,7 @@ struct RootView: View {
         }
         .onChange(of: phase) { p in
             if p == .background { unlocked = false }
+            if p == .active { lib.refreshStatus() }
         }
     }
 }
