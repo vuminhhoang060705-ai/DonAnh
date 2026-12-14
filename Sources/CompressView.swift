@@ -113,11 +113,16 @@ enum Compressor {
         return ok ? url : nil
     }
 
+    /// Nhớ kết quả để màn hình ước tính không phải hỏi Photos mỗi lần vẽ lại.
+    static var pairedCache: [String: Int64] = [:]
+
     static func pairedVideoSize(_ asset: PHAsset) -> Int64 {
+        if let c = pairedCache[asset.localIdentifier] { return c }
         var size: Int64 = 0
         for r in PHAssetResource.assetResources(for: asset) where r.type == .pairedVideo || r.type == .fullSizePairedVideo || r.type == .adjustmentBasePairedVideo {
             if let v = r.value(forKey: "fileSize") as? CLong { size += Int64(v) }
         }
+        pairedCache[asset.localIdentifier] = size
         return size
     }
 
@@ -191,6 +196,10 @@ enum VideoPreset: String, CaseIterable, Identifiable {
     }
 }
 
+final class BackgroundTask {
+    var id: UIBackgroundTaskIdentifier = .invalid
+}
+
 @MainActor
 final class CompressModel: ObservableObject {
     @Published var running = false
@@ -208,6 +217,15 @@ final class CompressModel: ObservableObject {
         message = nil
         total = items.count
         UIApplication.shared.isIdleTimerDisabled = true
+        // Xin iOS thêm thời gian nếu người dùng lỡ thoát app khi đang nén
+        let bg = BackgroundTask()
+        bg.id = UIApplication.shared.beginBackgroundTask(withName: "compress") {
+            UIApplication.shared.endBackgroundTask(bg.id)
+            bg.id = .invalid
+        }
+        defer {
+            if bg.id != .invalid { UIApplication.shared.endBackgroundTask(bg.id) }
+        }
         var toDelete: [MediaItem] = []
 
         for (i, it) in items.enumerated() {
