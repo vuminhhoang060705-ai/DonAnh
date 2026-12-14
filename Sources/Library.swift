@@ -51,6 +51,14 @@ struct LibraryStats {
     }
 }
 
+struct AlbumInfo: Identifiable {
+    let id: String
+    let title: String
+    let ids: Set<String>
+    let count: Int
+    let bytes: Int64
+}
+
 @MainActor
 final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published var status: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -72,6 +80,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published var similarGroups: [[MediaItem]] = []
     @Published var sharpness: [String: Double] = [:]
     @Published var brightness: [String: Double] = [:]
+    @Published var videoDupGroups: [[MediaItem]] = []
+    @Published var albums: [AlbumInfo] = []
 
     /// Tổng dung lượng đã dọn được
     @Published var savedBytes: Int64 = Int64(UserDefaults.standard.integer(forKey: "savedBytes")) {
@@ -105,6 +115,19 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         if hasAccess {
             startObserving()
             await scan()
+        }
+    }
+
+    /// Gọi khi app quay lại: người dùng có thể vừa đổi quyền truy cập Ảnh trong Cài đặt.
+    func refreshStatus() {
+        let s = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard s != status else { return }
+        status = s
+        if hasAccess {
+            startObserving()
+            Task { await scan() }
+        } else {
+            items = []
         }
     }
 
@@ -195,6 +218,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         scannedOnce = true
         lastScan = Date()
         progress = 1
+        videoDupGroups = Analyzer.videoDuplicates(result)
+        await loadAlbums()
 
         if analyzedOnce {
             await analyze()
@@ -278,6 +303,30 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
+    // MARK: Album (Zalo, Messenger, Instagram…)
+
+    func loadAlbums() async {
+        let sizeByID = Dictionary(items.map { ($0.id, $0.size) }, uniquingKeysWith: { a, _ in a })
+        let list: [AlbumInfo] = await Task.detached(priority: .utility) {
+            var out: [AlbumInfo] = []
+            let cols = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+            cols.enumerateObjects { col, _, _ in
+                let assets = PHAsset.fetchAssets(in: col, options: nil)
+                guard assets.count > 0 else { return }
+                var ids = Set<String>()
+                var bytes: Int64 = 0
+                assets.enumerateObjects { a, _, _ in
+                    ids.insert(a.localIdentifier)
+                    bytes += sizeByID[a.localIdentifier] ?? 0
+                }
+                out.append(AlbumInfo(id: col.localIdentifier, title: col.localizedTitle ?? "Album",
+                                     ids: ids, count: ids.count, bytes: bytes))
+            }
+            return out.sorted { $0.bytes > $1.bytes }
+        }.value
+        albums = list
+    }
+
     func resetAnalysis() {
         analyzedOnce = false
         analyzed = false
@@ -317,6 +366,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         compressQueue.removeAll { ids.contains($0.id) }
         duplicateGroups = duplicateGroups.map { $0.filter { !ids.contains($0.id) } }.filter { $0.count > 1 }
         similarGroups = similarGroups.map { $0.filter { !ids.contains($0.id) } }.filter { $0.count > 1 }
+        videoDupGroups = videoDupGroups.map { $0.filter { !ids.contains($0.id) } }.filter { $0.count > 1 }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
         for id in ids {
             sharpness.removeValue(forKey: id)
             brightness.removeValue(forKey: id)
@@ -385,12 +436,20 @@ enum Analyzer {
         }
         func union(_ a: Int, _ b: Int) { let ra = find(a), rb = find(b); if ra != rb { parent[rb] = ra } }
 
-        // Trùng lặp: gần như giống hệt, so trên toàn thư viện
-        if n > 1 {
-            for i in 0..<(n - 1) {
-                let hi = hashes[i], li = land[i]
-                for j in (i + 1)..<n where land[j] == li {
-                    if (hi ^ hashes[j]).nonzeroBitCount <= 3 { union(i, j) }
+        // Trùng lặp: khác nhau tối đa 3 bit. Chia mã 64 bit thành 4 khúc 16 bit:
+        // hai ảnh khác ≤ 3 bit chắc chắn trùng nhau ít nhất 1 khúc → chỉ so trong cùng khúc.
+        for block in 0..<4 {
+            var bk: [UInt16: [Int]] = [:]
+            for i in 0..<n {
+                bk[UInt16(truncatingIfNeeded: hashes[i] >> UInt64(16 * block)), default: []].append(i)
+            }
+            for (_, idx) in bk where idx.count > 1 {
+                for x in 0..<(idx.count - 1) {
+                    let i = idx[x], hi = hashes[i], li = land[i]
+                    for y in (x + 1)..<idx.count {
+                        let j = idx[y]
+                        if land[j] == li && (hi ^ hashes[j]).nonzeroBitCount <= 3 { union(i, j) }
+                    }
                 }
             }
         }
@@ -433,6 +492,36 @@ enum Analyzer {
         dups.sort { waste($0) > waste($1) }
         sims.sort { ($0.first?.date ?? .distantPast) > ($1.first?.date ?? .distantPast) }
         return (dups, sims)
+    }
+
+    /// Video trùng: cùng độ phân giải, cùng thời lượng và dung lượng gần như bằng nhau.
+    static func videoDuplicates(_ items: [MediaItem]) -> [[MediaItem]] {
+        let videos = items.filter { $0.isVideo && $0.size > 0 }
+        let byShape = Dictionary(grouping: videos) { v in
+            "\(v.asset.pixelWidth)x\(v.asset.pixelHeight)|\(Int(v.duration.rounded()))"
+        }
+        var groups: [[MediaItem]] = []
+        for (_, list) in byShape where list.count > 1 {
+            let sorted = list.sorted { $0.size < $1.size }
+            var cur: [MediaItem] = [sorted[0]]
+            for v in sorted.dropFirst() {
+                if let last = cur.last, Double(v.size - last.size) <= Double(last.size) * 0.02 {
+                    cur.append(v)
+                } else {
+                    if cur.count > 1 { groups.append(cur) }
+                    cur = [v]
+                }
+            }
+            if cur.count > 1 { groups.append(cur) }
+        }
+        let best = groups.map { g in
+            g.sorted { a, b in
+                if a.asset.isFavorite != b.asset.isFavorite { return a.asset.isFavorite }
+                return (a.date ?? .distantFuture) < (b.date ?? .distantFuture)
+            }
+        }
+        func waste(_ g: [MediaItem]) -> Int64 { g.dropFirst().reduce(0) { $0 + $1.size } }
+        return best.sorted { waste($0) > waste($1) }
     }
 
     static func sortBest(_ g: [MediaItem], _ f: [String: Feature]) -> [MediaItem] {
