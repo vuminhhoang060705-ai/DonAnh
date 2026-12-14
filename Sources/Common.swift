@@ -223,6 +223,38 @@ struct SelectableThumb: View {
             }
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                action()
+            } label: {
+                Label(selected ? "Bỏ chọn" : "Chọn", systemImage: selected ? "circle" : "checkmark.circle")
+            }
+        } preview: {
+            PreviewImage(item: item)
+        }
+    }
+}
+
+/// Ảnh lớn khi nhấn giữ để xem trước khi xoá.
+struct PreviewImage: View {
+    let item: MediaItem
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else {
+                ProgressView().frame(width: 300, height: 300)
+            }
+            Text("\(fmtSize(item.size)) · \(item.detail)")
+                .font(.caption.weight(.semibold)).foregroundColor(.white)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.black.opacity(0.55), in: Capsule())
+                .padding(10)
+        }
+        .frame(minWidth: 300, minHeight: 300)
+        .task { image = await loadImage(item.asset, side: 900) }
     }
 }
 
